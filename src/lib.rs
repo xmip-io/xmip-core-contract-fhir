@@ -25,6 +25,9 @@
 pub mod declaration;
 
 #[cfg(feature = "default")]
+use std::borrow::Cow;
+
+#[cfg(feature = "default")]
 use contract::place::Place;
 #[cfg(feature = "default")]
 use contract::{
@@ -60,17 +63,17 @@ impl ResourceType {
                 (n, Some(r.trim().to_ascii_uppercase()))
             });
         let name = name.trim();
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(ContractError {
-                message: format!("{reference:?} is not a resource type"),
-            });
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(ContractError::new(format!(
+                "{reference:?} is not a resource type"
+            )));
         }
         if let Some(release) = &release
             && !matches!(release.as_str(), "R4" | "R4B" | "R5")
         {
-            return Err(ContractError {
-                message: format!("{release} is not a FHIR release this contract knows"),
-            });
+            return Err(ContractError::new(format!(
+                "{release} is not a FHIR release this contract knows"
+            )));
         }
         Ok(Self {
             name: name.to_string(),
@@ -78,16 +81,18 @@ impl ResourceType {
         })
     }
 
-    fn reference(&self) -> String {
+    /// `TYPE:RELEASE`, or the type alone, borrowed when it is alone.
+    fn reference(&self) -> Cow<'_, str> {
         match &self.release {
-            Some(release) => format!("{}:{release}", self.name),
-            None => self.name.clone(),
+            Some(release) => Cow::Owned(format!("{}:{release}", self.name)),
+            None => Cow::Borrowed(&self.name),
         }
     }
 }
 
 /// The FHIR contract, bare or bound to a resource type.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Fhir {
     descriptor: ContractDescriptor,
     resource_type: Option<ResourceType>,
@@ -99,7 +104,7 @@ impl Fhir {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            descriptor: descriptor("fhir"),
+            descriptor: descriptor("fhir".to_string()),
             resource_type: None,
         }
     }
@@ -108,7 +113,7 @@ impl Fhir {
     #[must_use]
     pub fn of(resource_type: ResourceType) -> Self {
         Self {
-            descriptor: descriptor(&format!("fhir:{}", resource_type.reference())),
+            descriptor: descriptor(format!("fhir:{}", resource_type.reference())),
             resource_type: Some(resource_type),
         }
     }
@@ -122,9 +127,9 @@ impl Default for Fhir {
 }
 
 #[cfg(feature = "default")]
-fn descriptor(id: &str) -> ContractDescriptor {
+fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
-        id: ContractId(id.to_string()),
+        id: ContractId(id),
         version: "1".to_string(),
         representation: "application/fhir+json".to_string(),
     }
@@ -133,11 +138,10 @@ fn descriptor(id: &str) -> ContractDescriptor {
 /// A FHIR id: up to 64 characters of letters, digits, `-` and `.`.
 #[cfg(feature = "default")]
 fn is_id(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 64
+    (1..=64).contains(&text.len())
         && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
 }
 
 /// Well-formedness of one resource, recursing into a Bundle's entries. Each
@@ -200,9 +204,10 @@ fn check_resource(value: &Value, place: &Place<'_>, out: &mut Vec<ValidationIssu
 /// HL7 base structure definition: `.../R4/...` says nothing, but a base URL
 /// `http://hl7.org/fhir/StructureDefinition/Patient` carries no release, so
 /// only `fhirVersion` in a `CapabilityStatement` or a profile with `|4.0.1`
-/// style version can say. This reads the latter.
+/// style version can say. This reads the latter; a major version that is
+/// no release it knows is answered as the profile writes it.
 #[cfg(feature = "default")]
-fn declared_release(value: &Value) -> Option<String> {
+fn declared_release(value: &Value) -> Option<&str> {
     let profiles = value.pointer("/meta/profile")?.as_array()?;
     profiles
         .iter()
@@ -210,14 +215,10 @@ fn declared_release(value: &Value) -> Option<String> {
         .find_map(|profile| {
             let (_, version) = profile.rsplit_once('|')?;
             Some(match version.split('.').next()? {
-                "4" => if version.starts_with("4.3") {
-                    "R4B"
-                } else {
-                    "R4"
-                }
-                .to_string(),
-                "5" => "R5".to_string(),
-                other => other.to_string(),
+                "4" if version.starts_with("4.3") => "R4B",
+                "4" => "R4",
+                "5" => "R5",
+                other => other,
             })
         })
 }
@@ -230,11 +231,7 @@ impl Contract for Fhir {
 
     fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
         if stream.media_type().is_some_and(|m| {
-            m.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/fhir+json")
+            contract::media::essence(m).eq_ignore_ascii_case("application/fhir+json")
         }) {
             return Ok(true);
         }
@@ -242,7 +239,6 @@ impl Contract for Fhir {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
-        let mut issues = Vec::new();
         let value: Value = match serde_json::from_slice(stream.load()?) {
             Ok(value) => value,
             Err(error) => {
@@ -253,12 +249,13 @@ impl Contract for Fhir {
                 )]));
             }
         };
+        let mut issues = Vec::new();
         check_resource(&value, &Place::Root, &mut issues);
         if let (Some(wanted), true) = (&self.resource_type, issues.is_empty()) {
             let actual = value
                 .get("resourceType")
                 .and_then(Value::as_str)
-                .unwrap_or("");
+                .unwrap_or_default();
             if actual != wanted.name {
                 issues.push(ValidationIssue::at(
                     "resource-type",
@@ -267,7 +264,7 @@ impl Contract for Fhir {
                 ));
             }
             if let (Some(release), Some(declared)) = (&wanted.release, declared_release(&value))
-                && declared != *release
+                && declared != release
             {
                 issues.push(ValidationIssue::at(
                     "release",
@@ -283,6 +280,7 @@ impl Contract for Fhir {
 /// Loads the contract a Location names: an empty reference is the bare
 /// contract, anything else a resource type, `Patient` or `Patient:R4`.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct FhirFactory;
 
 #[cfg(feature = "default")]
@@ -317,10 +315,14 @@ mod tests {
         r#""meta":{"profile":["http://hl7.org/fhir/StructureDefinition/Patient|4.0.1"]}}"#
     );
 
+    const JUDGED: &str = "a Stream in memory should be judged";
+    const LOOKED: &str = "a Stream in memory should be looked at";
+    const TYPED: &str = "the resource type should read";
+
     #[test]
     fn a_resource_holds_bare_and_a_bundle_is_checked_through() {
         let fhir = Fhir::new();
-        assert!(fhir.validate(&stream(PATIENT)).expect("validates").valid);
+        assert!(fhir.validate(&stream(PATIENT)).expect(JUDGED).valid);
         let bundle = format!(
             concat!(
                 r#"{{"resourceType":"Bundle","type":"collection","entry":[{{"resource":{}}},"#,
@@ -328,39 +330,27 @@ mod tests {
             ),
             PATIENT
         );
-        let held = fhir.validate(&stream(&bundle)).expect("validates");
+        let held = fhir.validate(&stream(&bundle)).expect(JUDGED);
         assert_eq!(
             held.issues[0].path.as_deref(),
             Some("/entry/1/resource/resourceType")
         );
         let bad_id = r#"{"resourceType":"Patient","id":"has space"}"#;
-        assert_eq!(
-            fhir.validate(&stream(bad_id)).expect("validates").issues[0]
-                .path
-                .as_deref(),
-            Some("/id")
-        );
+        let held = fhir.validate(&stream(bad_id)).expect(JUDGED);
+        assert_eq!(held.issues[0].path.as_deref(), Some("/id"));
     }
 
     #[test]
     fn a_bound_type_and_release_hold_and_name_the_departure() {
-        let patient = Fhir::of(ResourceType::parse("Patient:R4").expect("type"));
+        let patient = Fhir::of(ResourceType::parse("Patient:R4").expect(TYPED));
         assert_eq!(patient.descriptor().id.0, "fhir:Patient:R4");
-        assert!(patient.validate(&stream(PATIENT)).expect("validates").valid);
-        let observation = Fhir::of(ResourceType::parse("Observation").expect("type"));
-        assert_eq!(
-            observation
-                .validate(&stream(PATIENT))
-                .expect("validates")
-                .issues[0]
-                .code,
-            "resource-type"
-        );
-        let r5 = Fhir::of(ResourceType::parse("Patient:r5").expect("type"));
-        assert_eq!(
-            r5.validate(&stream(PATIENT)).expect("validates").issues[0].code,
-            "release"
-        );
+        assert!(patient.validate(&stream(PATIENT)).expect(JUDGED).valid);
+        let observation = Fhir::of(ResourceType::parse("Observation").expect(TYPED));
+        let held = observation.validate(&stream(PATIENT)).expect(JUDGED);
+        assert_eq!(held.issues[0].code, "resource-type");
+        let r5 = Fhir::of(ResourceType::parse("Patient:r5").expect(TYPED));
+        let held = r5.validate(&stream(PATIENT)).expect(JUDGED);
+        assert_eq!(held.issues[0].code, "release");
         assert!(ResourceType::parse("Patient:R2").is_err());
         assert!(ResourceType::parse("").is_err());
     }
@@ -368,22 +358,25 @@ mod tests {
     #[test]
     fn identifies_by_media_type_or_resource_type_key() {
         let fhir = Fhir::new();
-        assert!(fhir.identify(&stream(PATIENT)).expect("identifies"));
+        assert!(fhir.identify(&stream(PATIENT)).expect(LOOKED));
         let plain = stream_as(PATIENT, None);
-        assert!(fhir.identify(&plain).expect("identifies"));
+        assert!(fhir.identify(&plain).expect(LOOKED));
         let other = stream_as(r#"{"a":1}"#, None);
-        assert!(!fhir.identify(&other).expect("identifies"));
+        assert!(!fhir.identify(&other).expect(LOOKED));
     }
 
     #[test]
     fn the_factory_reads_the_type_off_the_reference() {
         let factory = FhirFactory;
         assert_eq!(factory.technology(), "fhir");
-        assert_eq!(factory.load("").expect("bare").descriptor().id.0, "fhir");
-        assert_eq!(
-            factory.load("Bundle:R5").expect("typed").descriptor().id.0,
-            "fhir:Bundle:R5"
-        );
+        let bare = factory
+            .load("")
+            .expect("an empty reference should load the bare contract");
+        assert_eq!(bare.descriptor().id.0, "fhir");
+        let typed = factory
+            .load("Bundle:R5")
+            .expect("a resource type and release should bind");
+        assert_eq!(typed.descriptor().id.0, "fhir:Bundle:R5");
         assert!(factory.load("Not a type").is_err());
     }
 
@@ -395,12 +388,12 @@ mod tests {
         assert!(FhirFactory.open(Applies::Both, &[]).is_ok(), "bare");
         let bound = FhirFactory
             .open(Applies::Receive, &[given("reference", "Patient:R4")])
-            .expect("bound");
+            .expect("a reference setting should bind");
         assert!(bound.descriptor().id.0.contains("fhir:Patient"));
         let refused = FhirFactory
             .open(Applies::Send, &[given("unheard_of", "x")])
             .err()
-            .expect("an unknown setting is refused");
+            .expect("an unknown setting should be refused");
         assert!(
             refused.message.contains("unheard_of"),
             "{}",
