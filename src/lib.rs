@@ -239,7 +239,7 @@ impl Contract for Fhir {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
-        let value: Value = match serde_json::from_slice(stream.load()?) {
+        let value: Value = match contract::document::json(stream.load()?) {
             Ok(value) => value,
             Err(error) => {
                 return Ok(ValidationResult::of(vec![ValidationIssue::at(
