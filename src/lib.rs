@@ -131,7 +131,7 @@ fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
         id: ContractId(id),
         version: "1".to_string(),
-        representation: "application/fhir+json".to_string(),
+        representation: codec::mime::FHIR_JSON.to_string(),
     }
 }
 
@@ -231,7 +231,7 @@ impl Contract for Fhir {
 
     fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
         if stream.media_type().is_some_and(|m| {
-            contract::media::essence(m).eq_ignore_ascii_case("application/fhir+json")
+            contract::media::essence(m).eq_ignore_ascii_case(codec::mime::FHIR_JSON)
         }) {
             return Ok(true);
         }
@@ -307,7 +307,7 @@ mod tests {
     use contract::fixture::stream_as;
 
     fn stream(text: &str) -> Stream {
-        stream_as(text, Some("application/fhir+json"))
+        stream_as(text, Some(codec::mime::FHIR_JSON))
     }
 
     const PATIENT: &str = concat!(
