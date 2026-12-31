@@ -37,7 +37,7 @@ use contract::{
 #[cfg(feature = "default")]
 use serde_json::Value;
 #[cfg(feature = "default")]
-use stream::Stream;
+use stream::XmipStream;
 #[cfg(feature = "default")]
 use xcore::settings::Settings;
 
@@ -229,7 +229,7 @@ impl Contract for Fhir {
         &self.descriptor
     }
 
-    fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
+    fn identify(&self, stream: &XmipStream) -> Result<bool, ContractError> {
         if stream.media_type().is_some_and(|m| {
             contract::media::essence(m).eq_ignore_ascii_case(codec::mime::FHIR_JSON)
         }) {
@@ -238,7 +238,7 @@ impl Contract for Fhir {
         Ok(contract::text(stream)?.is_ok_and(|t| t.contains("\"resourceType\"")))
     }
 
-    fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
+    fn validate(&self, stream: &XmipStream) -> Result<ValidationResult, ContractError> {
         let value: Value = match contract::document::json(stream.load()?) {
             Ok(value) => value,
             Err(error) => {
@@ -306,7 +306,7 @@ mod tests {
     use super::*;
     use contract::fixture::stream_as;
 
-    fn stream(text: &str) -> Stream {
+    fn stream(text: &str) -> XmipStream {
         stream_as(text, Some(codec::mime::FHIR_JSON))
     }
 
