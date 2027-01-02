@@ -239,8 +239,8 @@ impl Contract for Fhir {
     }
 
     fn validate(&self, stream: &BaseStream) -> Result<ValidationResult, ContractError> {
-        let value: Value = match contract::document::json(stream.load()?) {
-            Ok(value) => value,
+        let value = match contract::document::json(stream.load()?) {
+            Ok(value) => stream.is_form(value),
             Err(error) => {
                 return Ok(ValidationResult::of(vec![ValidationIssue::at(
                     "malformed",
@@ -319,6 +319,15 @@ mod tests {
     const JUDGED: &str = "a Stream in memory should be judged";
     const LOOKED: &str = "a Stream in memory should be looked at";
     const TYPED: &str = "the resource type should read";
+
+    #[test]
+    fn what_was_parsed_to_judge_is_what_a_path_reads() {
+        let patient = stream(PATIENT);
+        let _kept = patient.keep_forms();
+        assert!(Fhir::new().validate(&patient).expect(JUDGED).valid);
+        let read = patient.form(|_| Err::<Value, _>("parsed again"));
+        assert_eq!(read.expect("the value judged")["id"], "p-1");
+    }
 
     #[test]
     fn a_resource_holds_bare_and_a_bundle_is_checked_through() {
